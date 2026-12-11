@@ -109,8 +109,25 @@ def _parse_gemma4_fields(
 
         key_start = i
         while i < n and args_str[i] != ":":
+            # Gemma4 sometimes slips into `key=value`; a plain key before
+            # a single `=` is unambiguous, so accept it as the separator.
+            # `=` inside a delimited key or after `:` stays part of the
+            # key/value, as before.
+            if args_str[i] == "=" and not args_str.startswith("==", i):
+                candidate = args_str[key_start:i].strip()
+                if (
+                    candidate
+                    and (candidate[0].isalpha() or candidate[0] == "_")
+                    and all(c.isalnum() or c in "_-." for c in candidate)
+                ):
+                    break
             i += 1
         if i >= n:
+            if not partial and args_str[key_start:].strip():
+                logger.warning(
+                    "Gemma4 args parser dropping field with no separator: %r",
+                    args_str[key_start:].strip()[:100],
+                )
             break
         key = args_str[key_start:i].strip()
         if key.startswith(STRING_DELIM) and key.endswith(STRING_DELIM):

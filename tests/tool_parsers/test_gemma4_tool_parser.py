@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import json
+import logging
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -211,6 +212,44 @@ class TestParseGemma4Args:
 
         result = _parse_gemma4_args('<|"|>name<|"|>:<|"|>Alice<|"|>,count:42')
         assert result == {"name": "Alice", "count": "42"}
+
+    def test_equals_separator_repaired(self):
+        """`key=value` slips are parsed instead of silently dropped (#71392)."""
+        result = _parse_gemma4_args('filepath:<|"|>rich/table.py<|"|>,start_line=770')
+        assert result == {"filepath": "rich/table.py", "start_line": "770"}
+
+        result = _parse_gemma4_args('filepath=<|"|>a.py<|"|>,start_line=770')
+        assert result == {"filepath": "a.py", "start_line": "770"}
+
+        # Nested objects recurse through the same field parser.
+        result = _parse_gemma4_args("outer:{inner=1,other:2}")
+        assert result == {"outer": {"inner": "1", "other": "2"}}
+
+    def test_equals_in_value_or_delimited_key_unchanged(self):
+        """Only a plain key before a single `=` is a separator."""
+        assert _parse_gemma4_args("expr:a=b,count:1") == {
+            "expr": "a=b",
+            "count": "1",
+        }
+        assert _parse_gemma4_args('<|"|>a=b<|"|>:1,count:2') == {
+            "a=b": "1",
+            "count": "2",
+        }
+        # `==` is not guessed at; the field is dropped as before.
+        assert _parse_gemma4_args("count==42") == {}
+
+    def test_field_without_separator_warns(self, caplog):
+        """Unparseable fields are dropped loudly, not silently (#71392)."""
+        with caplog.at_level(logging.WARNING, logger="vllm.parser.gemma4"):
+            result = _parse_gemma4_args("count:42,garbage")
+        assert result == {"count": "42"}
+        assert "garbage" in caplog.text
+
+        # A trailing incomplete key is normal while streaming: no warning.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vllm.parser.gemma4"):
+            assert _parse_gemma4_args("count:42,garb", partial=True) == {"count": "42"}
+        assert caplog.text == ""
 
     def test_unterminated_string(self):
         """Unterminated strings should take everything after the delimiter."""
